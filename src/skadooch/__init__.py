@@ -1,0 +1,2 @@
+"""Skadooch trading agent package."""
+

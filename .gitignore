@@ -1,0 +1,17 @@
+.env
+.env.local
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.pyc
+.data/
+artifacts/
+reports/
+node_modules/
+chain/dist/
+chain/coverage/
+
