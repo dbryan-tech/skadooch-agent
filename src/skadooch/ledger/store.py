@@ -79,6 +79,11 @@ class LedgerStore:
             "reference": execution.reference,
             "realized_pnl": execution.realized_pnl,
             "unrealized_pnl": execution.unrealized_pnl,
+            "fee_paid": execution.fee_paid,
+            "slippage_paid": execution.slippage_paid,
+            "applied_slippage_bps": execution.applied_slippage_bps,
+            "expected_edge_bps": execution.expected_edge_bps,
+            "hold_duration_minutes": execution.hold_duration_minutes,
             "raw": execution.raw,
         }
         with self._connect() as connection:
@@ -213,6 +218,11 @@ class LedgerStore:
             reference=payload["reference"],
             realized_pnl=payload.get("realized_pnl", 0.0),
             unrealized_pnl=payload.get("unrealized_pnl", 0.0),
+            fee_paid=payload.get("fee_paid", 0.0),
+            slippage_paid=payload.get("slippage_paid", 0.0),
+            applied_slippage_bps=payload.get("applied_slippage_bps", 0.0),
+            expected_edge_bps=payload.get("expected_edge_bps", 0.0),
+            hold_duration_minutes=payload.get("hold_duration_minutes", 0.0),
             raw=payload.get("raw", {}),
         )
 

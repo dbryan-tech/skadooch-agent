@@ -1,60 +1,279 @@
 Metadata-Version: 2.4
 Name: skadooch
-Version: 0.1.0
-Summary: Risk-first combined Kraken + ERC-8004 trading agent
+Version: 1.0.0
+Summary: Competition-grade AI trading agent for Kraken + ERC-8004 challenges
 Requires-Python: >=3.11
 Description-Content-Type: text/markdown
-Requires-Dist: duckdb>=1.3.0
+Requires-Dist: eth-account>=0.11.2
 Requires-Dist: fastapi>=0.116.0
+Requires-Dist: feedparser>=6.0.11
 Requires-Dist: httpx>=0.28.0
 Requires-Dist: matplotlib>=3.10.0
+Requires-Dist: MetaTrader5>=5.0.45
 Requires-Dist: typer>=0.16.0
 Requires-Dist: uvicorn>=0.35.0
+Requires-Dist: vaderSentiment>=3.3.2
+Requires-Dist: websockets>=13.0
 Provides-Extra: dev
 Requires-Dist: pytest>=8.4.0; extra == "dev"
 
-# Skadooch
+# ⚡ Skadooch — Autonomous AI Trading Agent
 
-Skadooch is a dual-mode, risk-first trading agent for the lablab.ai AI Trading Agents challenge.
+<div align="center">
 
-The current engine is built around a deterministic multi-asset crypto basket for `BTC`, `ETH`, and `SOL`, with regime detection, capped portfolio allocation, validation artifacts, and sandbox-first execution.
+**LabLab.ai AI Trading Agents Hackathon 2026 Submission**
 
-## Modes
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://python.org)
+[![Kraken CLI](https://img.shields.io/badge/Kraken-CLI-5741D9?logo=kraken&logoColor=white)](https://github.com/krakenfx/kraken-cli)
+[![ERC-8004](https://img.shields.io/badge/ERC--8004-Base%20Sepolia-0052FF?logo=ethereum&logoColor=white)](https://base.org)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-- `paper`: Kraken CLI paper trading with live market data
-- `sandbox`: ERC-8004-style signed trade intents and validation artifacts
-- `live`: disabled by default while `max_real_risk=0`
+</div>
 
-## Engine
+---
 
-- Multi-timeframe feature extraction per symbol: momentum, volatility, pullback depth, and benchmark correlation
-- Regime-aware alpha ensemble: trend-following, pullback mean reversion, defensive suppression in choppy markets
-- Portfolio risk controls: per-symbol caps, total exposure cap, daily loss stop, drawdown kill-switch, cooldown after losses
-- Evidence-rich cycle outputs: regimes, targets, execution intents, validation bundles, daily reports, and social drafts
+## 🎯 What is Skadooch?
 
-## Commands
+**Skadooch** is a high-frequency, fully autonomous AI trading agent that combines sophisticated multi-regime market analysis with adaptive risk management to maximize risk-adjusted returns. Built for the LabLab.ai AI Trading Agents hackathon, it operates 24/7 on Kraken crypto markets with real-time sentiment integration and on-chain validation.
 
-```bash
-skadooch backtest --market BTCUSD=data/btc.csv --market ETHUSD=data/eth.csv --market SOLUSD=data/sol.csv
-skadooch paper-cycle --market BTCUSD=data/btc.csv --market ETHUSD=data/eth.csv --market SOLUSD=data/sol.csv
-skadooch sandbox-cycle --market BTCUSD=data/btc.csv --market ETHUSD=data/eth.csv --market SOLUSD=data/sol.csv
-skadooch report-daily
-skadooch sync-reputation
-skadooch serve-api
+### Key Differentiators
+
+| Feature | What It Does | Why It Wins |
+|---------|-------------|-------------|
+| **Multi-Regime Detection** | Classifies markets into 6 regimes using ADX + dual-timeframe analysis | Adapts strategy to market conditions instead of using one-size-fits-all |
+| **Confluence Scoring** | Requires 2+ indicators to agree before trading | Eliminates noise trades that bleed capital |
+| **Regime-Adaptive Sizing** | Sizes up 1.3x in trends, sizes down to 0.3x in chop | Concentrates capital where edge exists |
+| **Profit-Lock Ratchet** | At 2R profit: breakeven stop. At 3R: locks 50% profit | Never gives back big winners |
+| **Graduated Drawdown** | 5% DD → 50% size, 10% DD → MR-only, 15% DD → halt | Survives adverse markets instead of blowing up |
+| **Real-Time Sentiment** | PRISM API Fear & Greed integration for conviction scoring | Overlays market psychology onto technical signals |
+| **TWAP Execution** | Slices large orders across time to reduce market impact | Institutional-grade execution quality |
+| **Dynamic Fee Tracking** | Tracks actual fees and adjusts edge calculations | Accurate cost accounting for thin-edge scalping |
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+graph TB
+    subgraph DATA["📡 Data Layer"]
+        WS[/"WebSocket Feed<br/>(sub-second ticks)"/]
+        OHLC[/"Kraken CLI OHLC<br/>(1h regime + 5m exec)"/]
+        OB[/"Order Book<br/>(imbalance scoring)"/]
+        PRISM[/"PRISM API<br/>(sentiment + F&G)"/]
+    end
+
+    subgraph STRATEGY["🧠 Strategy Engine"]
+        FV["Feature Vectors<br/>RSI, MACD, BB, ADX,<br/>ATR, VWAP, OBV,<br/>Ichimoku, Heikin Ashi"]
+        RD["Regime Detection<br/>trending_up | trending_down<br/>choppy | mean_reversion<br/>breakout | strong_range"]
+        AS["Alpha Signal Scoring<br/>Confluence ≥ 2 indicators"]
+        RK["Signal Ranking"]
+    end
+
+    subgraph RISK["🛡️ Risk Engine"]
+        PS["Position Sizing<br/>(Kelly + Regime-Adaptive)"]
+        DD["Graduated Drawdown<br/>5% → 10% → 15% tiers"]
+        PL["Profit-Lock Ratchet<br/>2R breakeven | 3R lock 50%"]
+        EM["Emergency Controls<br/>flatten | kill-switch | resume"]
+    end
+
+    subgraph EXECUTION["⚡ Execution"]
+        KC["Kraken CLI<br/>(circuit breaker + retry)"]
+        LO["Limit → Market Fallback"]
+        TWAP["TWAP Slicer<br/>(large orders)"]
+        FT["Dynamic Fee Tracking"]
+    end
+
+    subgraph OUTPUT["📊 Output"]
+        DASH["Glassmorphic Dashboard<br/>(real-time equity chart)"]
+        API["FastAPI Control Room<br/>(REST + WebSocket)"]
+        LED["SQLite Ledger<br/>(full audit trail)"]
+        VAL["ERC-8004 Validation<br/>(on-chain artifacts)"]
+    end
+
+    DATA --> STRATEGY --> RISK --> EXECUTION --> OUTPUT
+    EXECUTION --> LED
+    WS -.-> |"live quotes"| OHLC
 ```
 
-Legacy single-market input still works through `--csv` plus `--symbol`, but basket mode is the intended competition path.
+---
 
-## Runtime
+## 🚀 Getting Started
 
-- Copy `.env.example` to `.env` and fill the PRISM key plus the final Surge registry/router addresses when you receive them
-- On Windows, prefer WSL for the Kraken runtime. If `kraken` is not on the non-login shell path, set `SKADOOCH_KRAKEN_COMMAND=/home/hp/.cargo/bin/kraken`
-- Default runtime storage is controlled by `SKADOOCH_LEDGER_PATH`, `SKADOOCH_ARTIFACT_DIR`, and `SKADOOCH_REPORT_DIR`
+### Prerequisites
 
-## Layout
+- Python 3.11+
+- [Kraken CLI](https://github.com/krakenfx/kraken-cli) installed and in PATH
+- Kraken API keys (read-only minimum for market data; trade permissions for live)
 
-- `src/skadooch/`: Python agent core
-- `apps/api/`: FastAPI app entrypoint
-- `chain/`: TypeScript chain payload and ERC-8004 helpers
-- `tests/`: Python tests
-- `docs/competition/`: persistent project memory and runbooks
+### Installation
+
+```bash
+# Clone the repository
+git clone https://github.com/your-username/skadooch.git
+cd skadooch
+
+# Install the package
+pip install -e .
+
+# Copy environment template
+cp .env.example .env
+# Edit .env with your API keys
+```
+
+### Running the Agent
+
+```bash
+# 1. Start the autonomous trading loop (paper mode)
+skadooch run --mode=paper --interval=60 --cash=50000 --target=5000
+
+# 2. In a separate terminal, launch the dashboard
+skadooch serve-api --host 0.0.0.0 --port 8000
+
+# 3. Open the dashboard at http://localhost:8000
+```
+
+### Other Commands
+
+```bash
+# Test Kraken CLI connectivity
+skadooch test-kraken
+
+# Run a historical backtest
+skadooch backtest --csv data/btc_1h.csv --symbol BTCUSD
+
+# Run walk-forward parameter optimization
+skadooch auto-tune --csv data/btc_1h.csv --symbol BTCUSD
+
+# Generate daily performance report
+skadooch report-daily
+
+# Generate ERC-8004 agent identity payload
+skadooch agent-identity
+
+# Generate reputation sync payload
+skadooch sync-reputation
+```
+
+---
+
+## 🧠 Strategy Philosophy
+
+### Quality Over Quantity
+
+Skadooch rejects the "trade everything" approach. Instead, it uses a **conviction-first framework**:
+
+1. **Dual-Timeframe Analysis**: 1-hour candles for regime detection, 5-minute candles for execution timing
+2. **Confluence Requirement**: Minimum 2 confirming indicators from {RSI, MACD, Bollinger Bands, Volume Surge, Order Book Imbalance, VWAP, Support/Resistance}
+3. **Edge Threshold**: Only enters trades with ≥5 bps expected edge after fees
+4. **Session Awareness**: Boosts signals during US/EU overlap hours, penalizes Asian session signals
+
+### Six Market Regimes
+
+| Regime | ADX Range | Strategy |
+|--------|-----------|----------|
+| `trending_up` | >25, +DI dominant | Trend-following, size up 1.3x |
+| `trending_down` | >25, -DI dominant | Short selling, size at 0.8x |
+| `breakout` | Rising >20 | Immediate entry on confirmed breakout |
+| `mean_reversion` | <20, narrow BB | Fade extremes with limit orders |
+| `choppy` | <18 | Minimal exposure, 0.3x size |
+| `strong_range` | 20-24 | Range-bound trades at S/R levels |
+
+### Risk Management Tiers
+
+```
+Drawdown < 5%  → Full position sizing
+Drawdown 5-10% → 50% position sizing
+Drawdown 10-15% → 25% sizing, mean-reversion ONLY
+Drawdown ≥ 15% → Kill switch, all trading halted
+```
+
+---
+
+## 📊 Dashboard
+
+The Skadooch Command Center provides real-time monitoring:
+
+- **KPI Strip**: Equity, P&L, Win Rate, Sharpe Ratio, Max Drawdown, Cycle Count
+- **Equity Curve**: Live Chart.js chart with drawdown overlay
+- **Market Regime Heatmap**: Color-coded regime state for each traded pair
+- **Signal Cards**: Active signals with score bars and regime context
+- **Position Table**: Live mark-to-market with stops, exposure, and regime tags
+- **Activity Feed**: Real-time trade execution log
+- **Emergency Controls**: One-click flatten and kill-switch buttons
+
+---
+
+## 🐳 Deployment
+
+### Docker
+
+```bash
+docker build -t skadooch-agent .
+docker run -p 8000:8000 --env-file .env skadooch-agent
+```
+
+### Cloud (Google Cloud Run)
+
+```bash
+gcloud run deploy skadooch-agent \
+  --source . \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --set-env-vars="$(cat .env | tr '\n' ',')"
+```
+
+---
+
+## 📁 Project Structure
+
+```
+skadooch/
+├── src/skadooch/
+│   ├── cli.py              # Typer CLI entry point
+│   ├── config.py            # Environment configuration
+│   ├── pipeline.py          # Core trading pipeline + backtest engine
+│   ├── scheduler.py         # 24/7 autonomous scheduler
+│   ├── service.py           # FastAPI control room
+│   ├── market.py            # Market data normalization
+│   ├── strategy/
+│   │   ├── engine.py        # Multi-indicator strategy engine
+│   │   └── indicators.py    # Pure-Python indicator library
+│   ├── risk/
+│   │   └── engine.py        # Risk management + position sizing
+│   ├── execution/
+│   │   ├── live.py          # Kraken live/paper executor
+│   │   ├── paper.py         # In-memory paper broker
+│   │   └── sandbox.py       # ERC-8004 sandbox executor
+│   ├── data/
+│   │   ├── kraken.py        # Kraken CLI client (circuit breaker)
+│   │   ├── live_feed.py     # Live market data feed
+│   │   ├── ws_feed.py       # WebSocket real-time ticker
+│   │   ├── prism.py         # PRISM API sentiment client
+│   │   └── historical.py    # Historical data loaders
+│   ├── learning/
+│   │   ├── engine.py        # Adaptive learning engine
+│   │   └── tuning.py        # Walk-forward optimizer
+│   ├── ledger/
+│   │   └── store.py         # SQLite trade ledger
+│   └── public/              # Dashboard static files
+├── chain/                   # ERC-8004 TypeScript SDK
+├── tests/                   # Comprehensive test suite
+├── Dockerfile               # Multi-stage production image
+└── pyproject.toml           # Package configuration
+```
+
+---
+
+## 🔗 Competition Details
+
+- **Hackathon**: [LabLab.ai AI Trading Agents](https://lablab.ai/ai-hackathons/ai-trading-agents)
+- **Duration**: March 30 — April 12, 2026
+- **Challenges**: Kraken Challenge (PnL ranking) + ERC-8004 Challenge (on-chain validation)
+- **Agent Name**: Skadooch
+- **Social**: @bryan_llc14224
+
+---
+
+## 📄 License
+
+MIT License. See [LICENSE](LICENSE) for details.

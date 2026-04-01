@@ -1,118 +1,296 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Skadooch | Autonomous Trading Agent</title>
-    <!-- Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@400;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-    <!-- Styles -->
-    <link rel="stylesheet" href="/static/style.css">
-    <!-- Chart.js -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Skadooch — AI Trading Terminal</title>
+  <meta name="description" content="Skadooch autonomous AI trading agent — real-time dashboard for the LabLab.ai AI Trading Agents hackathon.">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="/static/style.css" />
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@2.1.0"></script>
 </head>
 <body>
-    <!-- Animated Background -->
-    <div class="bg-mesh">
-        <div class="blob blob-1"></div>
-        <div class="blob blob-2"></div>
-        <div class="blob blob-3"></div>
+
+  <!-- Animated Background -->
+  <div class="bg-grid"></div>
+  <div class="bg-glow bg-glow-1"></div>
+  <div class="bg-glow bg-glow-2"></div>
+
+  <!-- Notification Toast -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <div class="terminal-container">
+
+    <!-- HEADER -->
+    <header class="t-header glass-card">
+      <div class="h-left">
+        <div class="logo pulse-glow" id="logoEl">S</div>
+        <div class="title-block">
+          <h1>Skadooch <span class="version-tag">v2.0</span></h1>
+          <div class="subtext" id="headerSubtext">Initializing agent systems...</div>
+        </div>
+        <div class="tag-pill mode-pill" id="agentMode">PAPER</div>
+      </div>
+
+      <div class="h-right">
+        <div class="stat-col">
+          <div class="stat-lbl">STATUS</div>
+          <div class="stat-val" id="runtimeHealth"><span class="dot pulse-dot"></span>connecting</div>
+        </div>
+        <div class="stat-col">
+          <div class="stat-lbl">CYCLE</div>
+          <div class="stat-val mono" id="cycleCount">0</div>
+        </div>
+        <div class="stat-col">
+          <div class="stat-lbl">LATENCY</div>
+          <div class="stat-val mono" id="latencyMs">--</div>
+        </div>
+        <div class="stat-col">
+          <div class="stat-lbl">LAST UPDATE</div>
+          <div class="stat-val mono" id="lastUpdate">--</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 4 MAIN KPI CARDS -->
+    <section class="kpi-grid">
+      <div class="kpi-card glass-card" id="kpiEquity">
+        <div class="k-icon">💰</div>
+        <div class="k-body">
+          <div class="k-label">EQUITY</div>
+          <div class="k-val animate-value" id="valEquity">$0.00</div>
+          <div class="k-sub" id="subEquity">Cash $0.00</div>
+        </div>
+      </div>
+      <div class="kpi-card glass-card" id="kpiPnl">
+        <div class="k-icon">📈</div>
+        <div class="k-body">
+          <div class="k-label">TOTAL P&amp;L</div>
+          <div class="k-val animate-value" id="valTotalPnl">$0.00</div>
+          <div class="k-sub" id="subDayPnl">Day $0.00</div>
+        </div>
+      </div>
+      <div class="kpi-card glass-card" id="kpiExposure">
+        <div class="k-icon">⚡</div>
+        <div class="k-body">
+          <div class="k-label">EXPOSURE</div>
+          <div class="k-val animate-value" id="valExposure">0.00%</div>
+          <div class="k-sub" id="subDrawdown">Max DD 0.00%</div>
+        </div>
+      </div>
+      <div class="kpi-card glass-card" id="kpiGoal">
+        <div class="k-icon">🎯</div>
+        <div class="k-body">
+          <div class="k-label">GOAL PROGRESS</div>
+          <div class="k-val animate-value" id="valGoalRemaining">$0.00 left</div>
+          <div class="k-sub" id="subGoal">Target $0.00</div>
+        </div>
+        <div class="goal-bar-container">
+          <div class="goal-bar-fill" id="goalBarFill" style="width: 0%"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- METRICS STRIP -->
+    <section class="metrics-row" id="metricsRow">
+      <div class="m-pill"><span class="m-label">Win Rate</span><span class="m-value" id="mWinRate">0.0%</span></div>
+      <div class="m-pill"><span class="m-label">Profit Factor</span><span class="m-value" id="mProfitFactor">0.00</span></div>
+      <div class="m-pill"><span class="m-label">Expectancy</span><span class="m-value" id="mExpectancy">$0.00</span></div>
+      <div class="m-pill"><span class="m-label">Pace</span><span class="m-value" id="mPace">$0/hr</span></div>
+      <div class="m-pill"><span class="m-label">Sharpe</span><span class="m-value" id="mSharpe">0.00</span></div>
+      <div class="m-pill"><span class="m-label">Sortino</span><span class="m-value" id="mSortino">0.00</span></div>
+      <div class="m-pill"><span class="m-label">Calmar</span><span class="m-value" id="mCalmar">0.00</span></div>
+      <div class="m-pill"><span class="m-label">Profit Takes</span><span class="m-value green" id="mProfitTakes">0</span></div>
+      <div class="m-pill"><span class="m-label">Fees</span><span class="m-value" id="mFees">$0.00</span></div>
+    </section>
+
+    <!-- MAIN DASHBOARD GRID -->
+    <div class="dashboard-grid">
+
+      <!-- LEFT COLUMN -->
+      <div class="col-left">
+
+        <!-- CHART CARD -->
+        <div class="card chart-card glass-card">
+          <div class="card-header space-between">
+            <div>
+              <div class="c-subtitle">PORTFOLIO PERFORMANCE</div>
+              <div class="c-title">Equity Curve</div>
+            </div>
+            <div class="live-clock">
+              <span class="dot pulse-dot"></span>
+              <span class="mono" id="clockClock">00:00:00</span>
+            </div>
+          </div>
+          <div class="chart-tabs" id="chartTabs">
+            <button class="c-tab active" data-symbol="TOTAL" onclick="switchChartTab('TOTAL')">Total Equity</button>
+          </div>
+          <div class="chart-wrapper">
+            <canvas id="equityChart"></canvas>
+          </div>
+        </div>
+
+        <!-- TABLES SECTION -->
+        <div class="tables-split">
+
+          <!-- POSITIONS -->
+          <div class="card table-card glass-card">
+            <div class="card-header space-between">
+              <div>
+                <div class="c-subtitle">LIVE POSITIONS</div>
+                <div class="c-title">Open</div>
+              </div>
+              <div class="badge" id="posCountBadge">0</div>
+            </div>
+            <div class="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>SYMBOL</th>
+                    <th>QTY</th>
+                    <th>ENTRY</th>
+                    <th>MARK</th>
+                    <th>P&amp;L</th>
+                    <th>STOP</th>
+                    <th>TARGET</th>
+                  </tr>
+                </thead>
+                <tbody id="positionsTbody">
+                  <tr><td colspan="7" class="empty-state">No open positions</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- EXECUTION LOG -->
+          <div class="card table-card glass-card">
+            <div class="card-header space-between">
+              <div>
+                <div class="c-subtitle">EXECUTION LOG</div>
+                <div class="c-title">Recent Trades</div>
+              </div>
+              <div class="badge" id="tradeCountBadge">0</div>
+            </div>
+            <div class="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>TIME</th>
+                    <th>SYMBOL</th>
+                    <th>SIDE</th>
+                    <th>PRICE</th>
+                    <th>QTY</th>
+                    <th>P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody id="executionsTbody">
+                  <tr><td colspan="6" class="empty-state">No trades yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN -->
+      <div class="col-right">
+
+        <!-- SIGNALS -->
+        <div class="card glass-card">
+          <div class="card-header space-between">
+            <div>
+              <div class="c-subtitle">AI DECISIONING</div>
+              <div class="c-title">Ranked Signals</div>
+            </div>
+            <div class="badge" id="signalCountBadge">0</div>
+          </div>
+          <div class="signals-list" id="signalsList">
+            <div class="empty-state">Awaiting signal scans...</div>
+          </div>
+        </div>
+
+        <!-- SAFETY STATE -->
+        <div class="card glass-card risk-card">
+          <div class="card-header">
+            <div class="c-subtitle">RISK CONTROLS</div>
+            <div class="c-title">Safety State</div>
+          </div>
+          <div class="safety-grid">
+            <div class="s-toggle">
+              <span class="s-lbl">Kill Switch</span>
+              <span class="s-val" id="safKill">OFF</span>
+            </div>
+            <div class="s-toggle">
+              <span class="s-lbl">Daily Loss Stop</span>
+              <span class="s-val" id="safLoss">OFF</span>
+            </div>
+            <div class="s-toggle">
+              <span class="s-lbl">Cooldown</span>
+              <span class="s-val" id="safCool">OFF</span>
+            </div>
+            <div class="s-toggle">
+              <span class="s-lbl">Block Entries</span>
+              <span class="s-val" id="safBlock">OFF</span>
+            </div>
+          </div>
+          <div class="safety-msg" id="safetyMessage">
+            <span class="warn-icon">⚠️</span> Awaiting risk assessment...
+          </div>
+          <div class="safety-actions">
+            <button class="btn-flatten" onclick="triggerFlatten()">⚡ FLATTEN ALL</button>
+            <button class="btn-kill" id="btnToggleKill" onclick="toggleKillSwitch()">🛑 KILL SWITCH</button>
+          </div>
+        </div>
+
+        <!-- REGIME MAP -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <div class="c-subtitle">MARKET ANALYSIS</div>
+            <div class="c-title">Regime Map</div>
+          </div>
+          <div class="regime-list" id="regimeList">
+            <div class="empty-state">Loading regime matrices...</div>
+          </div>
+        </div>
+
+        <!-- MEMORY -->
+        <div class="card glass-card flex-grow">
+          <div class="card-header">
+            <div class="c-subtitle">CONTINUOUS LEARNING</div>
+            <div class="c-title">Active Memory</div>
+          </div>
+          <div class="memory-content">
+            <div class="m-row">
+              <span class="m-lbl">Global Win Rate</span>
+              <span class="m-val mono" id="memWinRate">0.00%</span>
+            </div>
+            <div class="m-row">
+              <span class="m-lbl">Profit From Takes</span>
+              <span class="m-val mono green" id="memProfitTakes">$0.00</span>
+            </div>
+            <div class="m-status" id="memStatus">Awaiting trade history...</div>
+          </div>
+        </div>
+
+      </div>
     </div>
 
-    <!-- Main App Container -->
-    <div class="app-shell">
-        <header class="glass-panel top-nav">
-            <div class="brand">
-                <div class="logo-circle"></div>
-                <h1>Skadooch</h1>
-                <span class="badge highlight" id="modeBadge">BOOTING</span>
-            </div>
-            <div class="nav-metrics">
-                <div class="metric">
-                    <span class="label">Total Equity</span>
-                    <span class="value" id="navEquity">$0.00</span>
-                </div>
-                <div class="metric">
-                    <span class="label">Net PnL</span>
-                    <span class="value success" id="navPnl">+$0.00</span>
-                </div>
-            </div>
-            <div class="nav-actions">
-                <div class="status-indicator">
-                    <div class="pulse-dot"></div>
-                    <span>Agent Online</span>
-                </div>
-            </div>
-        </header>
+    <!-- FOOTER -->
+    <footer class="t-footer glass-card">
+      <div class="f-left">Skadooch v2.0 — LabLab.ai AI Trading Agents Hackathon 2026</div>
+      <div class="f-center mono" id="connectionStatus">● Disconnected</div>
+      <div class="f-right mono" id="footerClock">--/--/----, --:--:--</div>
+    </footer>
 
-        <main class="dashboard-grid">
-            <!-- Left Column: Status & Strategy -->
-            <div class="col left-col">
-                <section class="glass-panel card stats-hero">
-                    <h2 class="card-title">Agent Status</h2>
-                    <div class="hero-grid">
-                        <div class="stat-box">
-                            <span class="label">Trade Count</span>
-                            <span class="value font-mono" id="tradeCount">0</span>
-                        </div>
-                        <div class="stat-box">
-                            <span class="label">Kill Switch</span>
-                            <span class="value default" id="killSwitch">INACTIVE</span>
-                        </div>
-                    </div>
-                </section>
+  </div>
 
-                <section class="glass-panel card flex-grow">
-                    <h2 class="card-title">Live Market Regimes</h2>
-                    <div class="regime-list" id="regimeList">
-                        <div class="empty-state">Loading regime analysis...</div>
-                    </div>
-                </section>
-                
-                <section class="glass-panel card">
-                    <h2 class="card-title">Portfolio Risk Target</h2>
-                    <div class="regime-list" id="targetList">
-                        <div class="empty-state">No active targets...</div>
-                    </div>
-                </section>
-            </div>
-
-            <!-- Right Column: Graphs & Ledger -->
-            <div class="col right-col">
-                <section class="glass-panel card chart-container">
-                    <h2 class="card-title">Performance Over Time</h2>
-                    <div class="chart-wrapper">
-                        <canvas id="pnlChart"></canvas>
-                    </div>
-                </section>
-
-                <section class="glass-panel card tx-history flex-grow">
-                    <h2 class="card-title">Recent Intelligence & Executions</h2>
-                    <div class="table-container">
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Time</th>
-                                    <th>Event</th>
-                                    <th>Target</th>
-                                    <th>Data</th>
-                                </tr>
-                            </thead>
-                            <tbody id="txTableBody">
-                                <tr>
-                                    <td colspan="4" class="empty-state">No recent events...</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </section>
-            </div>
-        </main>
-    </div>
-
-    <!-- Scripts -->
-    <script src="/static/app.js"></script>
+  <script src="/static/app.js"></script>
 </body>
 </html>

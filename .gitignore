@@ -1,8 +1,13 @@
 .env
 .env.local
 .venv/
+.worktrees/
+.runtime/
 __pycache__/
 .pytest_cache/
+pytest_tmp/
+.tmp-pip/
+test_runtime/
 .mypy_cache/
 .ruff_cache/
 dist/
@@ -15,3 +20,14 @@ node_modules/
 chain/dist/
 chain/coverage/
 
+# Logs and temporary files
+*.log
+debug_out.txt
+pytest_*.txt
+test_*.txt
+fresh_test.db
+surge_page.html
+
+# Sensitive Info
+new_wallet.txt
+identity.json

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -11,47 +12,75 @@ def sample_snapshots():
     from skadooch.schemas.models import MarketSnapshot
 
     start = datetime(2026, 3, 29, 9, 0, tzinfo=UTC)
-    prices = [100.0, 102.0, 104.0, 106.0, 108.0, 105.0, 109.0, 112.0]
-    return [
-        MarketSnapshot(
-            symbol="BTCUSD",
-            timestamp=start + timedelta(hours=index),
-            price=price,
-            volume=1000 + index * 10,
-            bid=price - 0.1,
-            ask=price + 0.1,
-            source="fixture",
-            interval_minutes=60,
+    prices = [100.0 + (i * 1.5) for i in range(30)]
+    snapshots = []
+    for index, price in enumerate(prices):
+        spread = max(price * 0.0005, 0.0001)
+        snapshots.append(
+            MarketSnapshot(
+                symbol="BTCUSD",
+                timestamp=start + timedelta(hours=index),
+                price=price,
+                volume=1000 + index * 10,
+                bid=round(price - spread, 4),
+                ask=round(price + spread, 4),
+                source="fixture",
+                interval_minutes=60,
+            )
         )
-        for index, price in enumerate(prices)
-    ]
+    return snapshots
 
 
-def _build_series(symbol: str, prices: list[float], start: datetime):
+def _build_series(
+    symbol: str,
+    prices: list[float],
+    start: datetime,
+    *,
+    step_minutes: int = 60,
+    interval_minutes: int = 60,
+):
     from skadooch.schemas.models import MarketSnapshot
 
-    return [
-        MarketSnapshot(
-            symbol=symbol,
-            timestamp=start + timedelta(hours=index),
-            price=price,
-            volume=5_000 + index * 50,
-            bid=round(price - 0.2, 4),
-            ask=round(price + 0.2, 4),
-            source="fixture",
-            interval_minutes=60,
+    snapshots = []
+    for index, price in enumerate(prices):
+        spread = max(price * 0.0005, 0.0001)
+        snapshots.append(
+            MarketSnapshot(
+                symbol=symbol,
+                timestamp=start + timedelta(minutes=index * step_minutes),
+                price=price,
+                volume=5_000 + index * 50,
+                bid=round(price - spread, 4),
+                ask=round(price + spread, 4),
+                source="fixture",
+                interval_minutes=interval_minutes,
+                open=round(price * 0.997, 6),
+                high=round(price * 1.004, 6),
+                low=round(price * 0.994, 6),
+            )
         )
-        for index, price in enumerate(prices)
-    ]
+    return snapshots
 
 
 @pytest.fixture
 def bullish_basket_snapshots():
     start = datetime(2026, 3, 29, 9, 0, tzinfo=UTC)
     return {
-        "BTCUSD": _build_series("BTCUSD", [100, 101, 103, 106, 109, 107, 111, 115], start),
-        "ETHUSD": _build_series("ETHUSD", [80, 82, 85, 89, 93, 91, 96, 102], start),
-        "SOLUSD": _build_series("SOLUSD", [50, 51, 52, 54, 56, 55, 58, 61], start),
+        "BTCUSD": _build_series("BTCUSD", [100 + i * 1.5 for i in range(30)], start),
+        "ETHUSD": _build_series("ETHUSD", [80 + i * 1.2 for i in range(30)], start),
+        "SOLUSD": _build_series("SOLUSD", [50 + i * 0.8 for i in range(30)], start),
+    }
+
+
+@pytest.fixture
+def expanded_bullish_basket_snapshots():
+    start = datetime(2026, 3, 29, 9, 0, tzinfo=UTC)
+    return {
+        "BTCUSD": _build_series("BTCUSD", [100 + i * 1.5 for i in range(30)], start),
+        "ETHUSD": _build_series("ETHUSD", [80 + i * 1.2 for i in range(30)], start),
+        "SOLUSD": _build_series("SOLUSD", [50 + i * 0.8 for i in range(30)], start),
+        "ADAUSD": _build_series("ADAUSD", [1.0 + i * 0.02 for i in range(30)], start),
+        "XRPUSD": _build_series("XRPUSD", [0.5 + i * 0.01 for i in range(30)], start),
     }
 
 
@@ -59,9 +88,9 @@ def bullish_basket_snapshots():
 def bearish_basket_snapshots():
     start = datetime(2026, 3, 29, 9, 0, tzinfo=UTC)
     return {
-        "BTCUSD": _build_series("BTCUSD", [115, 113, 110, 107, 103, 101, 98, 95], start),
-        "ETHUSD": _build_series("ETHUSD", [102, 100, 97, 94, 90, 88, 85, 83], start),
-        "SOLUSD": _build_series("SOLUSD", [61, 60, 58, 56, 54, 52, 50, 48], start),
+        "BTCUSD": _build_series("BTCUSD", [115 - i * 1.5 for i in range(30)], start),
+        "ETHUSD": _build_series("ETHUSD", [102 - i * 1.2 for i in range(30)], start),
+        "SOLUSD": _build_series("SOLUSD", [61 - i * 0.8 for i in range(30)], start),
     }
 
 
@@ -69,16 +98,77 @@ def bearish_basket_snapshots():
 def choppy_basket_snapshots():
     start = datetime(2026, 3, 29, 9, 0, tzinfo=UTC)
     return {
-        "BTCUSD": _build_series("BTCUSD", [100, 101, 100, 101, 100, 101, 100, 101], start),
-        "ETHUSD": _build_series("ETHUSD", [80, 81, 80, 81, 80, 81, 80, 81], start),
-        "SOLUSD": _build_series("SOLUSD", [50, 49.5, 50, 49.5, 50, 49.5, 50, 49.5], start),
+        "BTCUSD": _build_series("BTCUSD", [100.0 + (i % 2) * 0.01 for i in range(30)], start),
+        "ETHUSD": _build_series("ETHUSD", [80.0 + (i % 2) * 0.01 for i in range(30)], start),
+        "SOLUSD": _build_series("SOLUSD", [50.0 + (i % 2) * 0.01 for i in range(30)], start),
     }
 
 
 @pytest.fixture
-def temp_paths(tmp_path: Path):
+def dual_timeframe_market():
+    from skadooch.schemas.models import SymbolMarketWindow
+
+    regime_start = datetime(2026, 3, 29, 11, 0, tzinfo=UTC)
+    execution_start = datetime(2026, 3, 29, 20, 25, tzinfo=UTC)
+
     return {
-        "db_path": tmp_path / "ledger.sqlite",
-        "artifact_dir": tmp_path / "artifacts",
-        "report_dir": tmp_path / "reports",
+        "BTCUSD": SymbolMarketWindow(
+            regime=_build_series(
+                "BTCUSD",
+                [100 + i * 1.5 for i in range(30)],
+                regime_start,
+                interval_minutes=60,
+            ),
+            execution=_build_series(
+                "BTCUSD",
+                [115.0 + i * 0.2 for i in range(30)],
+                execution_start,
+                step_minutes=5,
+                interval_minutes=5,
+            ),
+            order_book_imbalance=0.22,
+        ),
+        "ETHUSD": SymbolMarketWindow(
+            regime=_build_series(
+                "ETHUSD",
+                [80 + i * 1.2 for i in range(30)],
+                regime_start,
+                interval_minutes=60,
+            ),
+            execution=_build_series(
+                "ETHUSD",
+                [91.0 + i * 0.1 for i in range(30)],
+                execution_start,
+                step_minutes=5,
+                interval_minutes=5,
+            ),
+            order_book_imbalance=0.12,
+        ),
+        "SOLUSD": SymbolMarketWindow(
+            regime=_build_series(
+                "SOLUSD",
+                [50 - i * 0.5 for i in range(30)],
+                regime_start,
+                interval_minutes=60,
+            ),
+            execution=_build_series(
+                "SOLUSD",
+                [46.0 - i * 0.1 for i in range(30)],
+                execution_start,
+                step_minutes=5,
+                interval_minutes=5,
+            ),
+            order_book_imbalance=-0.15,
+        ),
+    }
+
+
+@pytest.fixture
+def temp_paths() -> dict[str, Path]:
+    root = Path.cwd() / "test_runtime" / uuid4().hex
+    root.mkdir(parents=True, exist_ok=True)
+    return {
+        "db_path": root / "ledger.sqlite",
+        "artifact_dir": root / "artifacts",
+        "report_dir": root / "reports",
     }

@@ -213,13 +213,37 @@ def compute_stochastic_rsi(prices: list[float], period: int = 14, smooth: int = 
     """Stochastic RSI — RSI of RSI for more sensitive overbought/oversold.
 
     Returns 0-100. More responsive than regular RSI.
+    O(n) implementation using incremental RSI computation.
     """
     if len(prices) < period * 2:
         return 50.0
 
+    # Compute full RSI series incrementally (O(n) instead of O(n²))
+    changes = [prices[i] - prices[i - 1] for i in range(1, len(prices))]
+    gains = [max(c, 0.0) for c in changes[:period]]
+    losses = [abs(min(c, 0.0)) for c in changes[:period]]
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+
     rsi_values: list[float] = []
-    for i in range(period + 1, len(prices) + 1):
-        rsi_values.append(compute_rsi(prices[:i], period))
+    # First RSI value
+    if avg_loss == 0:
+        rsi_values.append(100.0)
+    else:
+        rs = avg_gain / avg_loss
+        rsi_values.append(round(100.0 - (100.0 / (1.0 + rs)), 4))
+
+    # Remaining RSI values using Wilder's smoothing
+    for change in changes[period:]:
+        gain = max(change, 0.0)
+        loss = abs(min(change, 0.0))
+        avg_gain = (avg_gain * (period - 1) + gain) / period
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+        if avg_loss == 0:
+            rsi_values.append(100.0)
+        else:
+            rs = avg_gain / avg_loss
+            rsi_values.append(round(100.0 - (100.0 / (1.0 + rs)), 4))
 
     if len(rsi_values) < period:
         return 50.0
@@ -289,3 +313,121 @@ def compute_adx(
     for dx in dx_values[period:]:
         adx = (adx * (period - 1) + dx) / period
     return round(adx, 4)
+
+
+def compute_obv(prices: list[float], volumes: list[float]) -> float:
+    """On-Balance Volume — confirms price moves with volume.
+
+    Rising OBV + rising price → strong bullish confirmation.
+    Falling OBV + rising price → divergence, potential reversal.
+    Returns normalized OBV trend: positive = accumulation, negative = distribution.
+    """
+    if len(prices) < 2 or len(volumes) < 2 or len(prices) != len(volumes):
+        return 0.0
+
+    obv = 0.0
+    obv_values: list[float] = [0.0]
+    for i in range(1, len(prices)):
+        if prices[i] > prices[i - 1]:
+            obv += volumes[i]
+        elif prices[i] < prices[i - 1]:
+            obv -= volumes[i]
+        obv_values.append(obv)
+
+    # Normalize: return slope of OBV over last N bars as a trend signal
+    if len(obv_values) < 5:
+        return round(obv_values[-1] / max(sum(volumes), 1.0), 6)
+
+    recent = obv_values[-5:]
+    slope = (recent[-1] - recent[0]) / max(abs(recent[0]), 1.0)
+    return round(slope, 6)
+
+
+def compute_ichimoku_cloud(
+    highs: list[float], lows: list[float], tenkan_period: int = 9, kijun_period: int = 26
+) -> tuple[float, float, float]:
+    """Simplified Ichimoku Cloud — provides support/resistance and trend.
+
+    Returns (tenkan_sen, kijun_sen, cloud_top).
+    - Price above cloud → bullish
+    - Price below cloud → bearish
+    - Tenkan > Kijun → bullish crossover
+    """
+    n = min(len(highs), len(lows))
+    if n < tenkan_period:
+        mid = (highs[-1] + lows[-1]) / 2 if highs and lows else 0.0
+        return mid, mid, mid
+
+    # Tenkan-sen (Conversion Line): (highest high + lowest low) / 2 over tenkan_period
+    tenkan_high = max(highs[-tenkan_period:])
+    tenkan_low = min(lows[-tenkan_period:])
+    tenkan_sen = (tenkan_high + tenkan_low) / 2
+
+    # Kijun-sen (Base Line): (highest high + lowest low) / 2 over kijun_period
+    kijun_window = min(kijun_period, n)
+    kijun_high = max(highs[-kijun_window:])
+    kijun_low = min(lows[-kijun_window:])
+    kijun_sen = (kijun_high + kijun_low) / 2
+
+    # Senkou Span A (Leading Span A): (Tenkan + Kijun) / 2
+    senkou_a = (tenkan_sen + kijun_sen) / 2
+
+    return round(tenkan_sen, 6), round(kijun_sen, 6), round(senkou_a, 6)
+
+
+def compute_heikin_ashi(
+    opens: list[float],
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+) -> tuple[float, float, float, float]:
+    """Return the latest Heikin Ashi candle as (open, high, low, close)."""
+    count = min(len(opens), len(highs), len(lows), len(closes))
+    if count == 0:
+        return 0.0, 0.0, 0.0, 0.0
+
+    ha_close = (opens[0] + highs[0] + lows[0] + closes[0]) / 4
+    ha_open = (opens[0] + closes[0]) / 2
+    ha_high = max(highs[0], ha_open, ha_close)
+    ha_low = min(lows[0], ha_open, ha_close)
+
+    for index in range(1, count):
+        current_close = (opens[index] + highs[index] + lows[index] + closes[index]) / 4
+        current_open = (ha_open + ha_close) / 2
+        current_high = max(highs[index], current_open, current_close)
+        current_low = min(lows[index], current_open, current_close)
+        ha_open = current_open
+        ha_close = current_close
+        ha_high = current_high
+        ha_low = current_low
+
+    return round(ha_open, 6), round(ha_high, 6), round(ha_low, 6), round(ha_close, 6)
+
+
+def compute_bb_squeeze(prices: list[float], period: int = 20, squeeze_lookback: int = 40) -> bool:
+    """Detects if Bollinger Band width is in a historic squeeze.
+    
+    Checks if the current bandwidth is exactly at or near the 40-period minimum.
+    Signals impending explosive volatility breakouts.
+    """
+    if len(prices) < period + squeeze_lookback:
+        return False
+        
+    bandwidths = []
+    # Calculate rolling bandwidth over the lookback window
+    for i in range(len(prices) - squeeze_lookback, len(prices) + 1):
+        window = prices[i - period: i]
+        if not window:
+            continue
+        mid = mean(window)
+        variance = sum((p - mid) ** 2 for p in window) / period
+        std = sqrt(variance)
+        bw = (2 * 2.0 * std) / mid if mid else 0.0
+        bandwidths.append(bw)
+        
+    if len(bandwidths) < squeeze_lookback:
+        return False
+        
+    current_bw = bandwidths[-1]
+    lowest_bw = min(bandwidths[:-1])
+    return current_bw <= (lowest_bw * 1.05) and current_bw > 0.0001

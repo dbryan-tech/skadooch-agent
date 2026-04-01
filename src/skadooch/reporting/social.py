@@ -26,7 +26,9 @@ class SocialClient:
             f"Net PnL: ${pnl:.2f}\n"
             f"Executions: {trades} trades\n"
             f"Max Drawdown: {draw_down * 100:.2f}%\n\n"
-            f"#AITradingAgents #KrakenAPI #Base #Crypto"
+            f"Building in public for the @lablabai AI Trading Agents hackathon. "
+            f"Powered by @krakenfx CLI and @Surgexyz_\n"
+            f"#AITradingAgents #KrakenAPI #Base"
         )
         
         logger.info("Generated Social Post:\n%s", text)

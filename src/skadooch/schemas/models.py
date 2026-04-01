@@ -40,6 +40,13 @@ class MarketSnapshot:
 
 
 @dataclass(slots=True)
+class SymbolMarketWindow:
+    regime: list[MarketSnapshot] = field(default_factory=list)
+    execution: list[MarketSnapshot] = field(default_factory=list)
+    order_book_imbalance: float = 0.0
+
+
+@dataclass(slots=True)
 class FeatureVector:
     symbol: str
     timestamp: datetime
@@ -58,6 +65,7 @@ class FeatureVector:
     bb_lower: float = 0.0
     bb_middle: float = 0.0
     bb_width: float = 0.0
+    bb_squeeze_active: bool = False
     macd_line: float = 0.0
     macd_signal: float = 0.0
     macd_histogram: float = 0.0
@@ -69,6 +77,30 @@ class FeatureVector:
     order_book_imbalance: float = 0.0
     adx: float = 0.0
     stoch_rsi: float = 50.0
+    regime_interval_minutes: int = 60
+    execution_interval_minutes: int = 5
+    regime_freshness_sec: float = 0.0
+    execution_freshness_sec: float = 0.0
+    spread_bps: float = 0.0
+    expected_edge_bps: float = 0.0
+    trend_quality: float = 0.0
+    liquidity_score: float = 0.0
+    risk_efficiency: float = 0.0
+    breakout_level: float = 0.0
+    stop_distance: float = 0.0
+    stop_distance_pct: float = 0.0
+    obv_trend: float = 0.0
+    ichimoku_baseline: float = 0.0
+    ichimoku_conversion: float = 0.0
+    ichimoku_cloud: float = 0.0
+    heikin_ashi_bias: float = 0.0
+    atr_spike_ratio: float = 1.0
+    fear_greed_value: float = 50.0
+    fear_greed_trend: str = "neutral"
+    sentiment_score: float = 0.0
+    confluence_score: float = 0.0
+    session_bias: float = 1.0
+    entry_trigger: str = "none"
 
 
 @dataclass(slots=True)
@@ -103,10 +135,25 @@ class AlphaSignal:
 
 
 @dataclass(slots=True)
+class RankedSignal:
+    symbol: str
+    action: str
+    style: str
+    regime: str
+    score: float
+    target_bias: float
+    rank: int
+    accepted: bool = False
+    reject_reason: str | None = None
+    rationale: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class StrategyOutput:
     feature_vectors: dict[str, FeatureVector]
     regimes: dict[str, RegimeState]
     signals: dict[str, AlphaSignal]
+    ranked_signals: list[RankedSignal]
     benchmark_symbol: str
 
 
@@ -119,6 +166,19 @@ class PortfolioTarget:
     quantity: float
     regime: str
     signal_score: float
+    expected_edge_bps: float = 0.0
+    allocation_reason: str = ""
+    stop_price: float = 0.0
+    take_profit_1_price: float = 0.0
+    take_profit_2_price: float = 0.0
+    trailing_stop_price: float = 0.0
+    dynamic_trailing_atr: float = 0.0
+    risk_unit: float = 0.0
+    risk_amount: float = 0.0
+    contest_band: str = ""
+    contest_risk_pct: float = 0.0
+    notional_cap: float = 0.0
+    hold_timeout_minutes: int = 0
     rationale: list[str] = field(default_factory=list)
 
 
@@ -143,6 +203,7 @@ class PortfolioRiskState:
     total_target_weight: float
     total_target_notional: float
     live_allowed: bool
+    block_new_entries: bool = False
     reasons: list[str] = field(default_factory=list)
 
 
@@ -150,6 +211,7 @@ class PortfolioRiskState:
 class PortfolioAssessment:
     risk_state: PortfolioRiskState
     targets: list[PortfolioTarget] = field(default_factory=list)
+    ranked_signals: list[RankedSignal] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -180,7 +242,51 @@ class ExecutionResult:
     reference: str
     realized_pnl: float = 0.0
     unrealized_pnl: float = 0.0
+    fee_paid: float = 0.0
+    slippage_paid: float = 0.0
+    applied_slippage_bps: float = 0.0
+    expected_edge_bps: float = 0.0
+    hold_duration_minutes: float = 0.0
     raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class PositionSnapshot:
+    symbol: str
+    quantity: float
+    cost_basis: float
+    mark_price: float
+    market_value: float
+    unrealized_pnl: float
+    exposure_pct: float
+    opened_at: str | None = None
+    age_minutes: float = 0.0
+    stop_price: float = 0.0
+    trailing_stop_price: float = 0.0
+    take_profit_price: float = 0.0
+    take_profit_1_price: float = 0.0
+    take_profit_2_price: float = 0.0
+    expected_edge_bps: float = 0.0
+    risk_unit: float = 0.0
+    stop_risk_usd: float = 0.0
+    position_notional: float = 0.0
+    contest_band: str = ""
+    regime: str = "unknown"
+    entry_trigger: str = "none"
+    allocation_reason: str = ""
+
+
+@dataclass(slots=True)
+class RuntimeStatus:
+    runtime_health: str
+    last_cycle_at: str | None = None
+    last_success_at: str | None = None
+    last_cycle_duration_ms: int = 0
+    data_freshness_sec: float = 0.0
+    regime_freshness_sec: float = 0.0
+    execution_freshness_sec: float = 0.0
+    cycle_count: int = 0
+    heartbeat_at: str | None = None
 
 
 @dataclass(slots=True)
@@ -212,27 +318,48 @@ class CycleResult:
     timestamp: datetime
     risk_state: PortfolioRiskState
     regimes: dict[str, str]
+    starting_equity: float = 0.0
     targets: list[PortfolioTarget] = field(default_factory=list)
     executions: list[ExecutionResult] = field(default_factory=list)
     validation_bundles: list[ValidationBundle] = field(default_factory=list)
+    ranked_signals: list[RankedSignal] = field(default_factory=list)
+    open_positions: list[PositionSnapshot] = field(default_factory=list)
+    runtime: RuntimeStatus | None = None
+    equity: float = 0.0
+    total_pnl: float = 0.0
+    goal: dict[str, Any] = field(default_factory=dict)
+    contest_state: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class DailyReport:
     date: str
     mode: str
+    report_kind: str
     total_realized_pnl: float
     total_unrealized_pnl: float
+    expectancy: float
+    win_rate: float
+    profit_factor: float | str
+    exposure_pct: float
+    fees_paid: float
+    slippage_paid: float
     trade_count: int
     max_drawdown: float
     validation_score: float
     report_path: str
     chart_path: str
     social_post: str
+    goal_progress: dict[str, Any] = field(default_factory=dict)
+    social_posts: dict[str, str] = field(default_factory=dict)
     artifacts: list[str] = field(default_factory=list)
     symbol_attribution: dict[str, dict[str, float | int]] = field(default_factory=dict)
     portfolio_risk: dict[str, Any] = field(default_factory=dict)
     active_regimes: dict[str, str] = field(default_factory=dict)
+    sharpe_ratio: float = 0.0
+    sortino_ratio: float = 0.0
+    calmar_ratio: float = 0.0
+    social_engagement_score: float = 0.0
 
 
 @dataclass(slots=True)
@@ -242,6 +369,8 @@ class BacktestResult:
     trade_count: int
     max_drawdown: float
     equity_curve: list[float]
+    fees_paid: float
+    slippage_paid: float
     signals_generated: int
     symbol_attribution: dict[str, dict[str, float | int]] = field(default_factory=dict)
     risk_summary: dict[str, int | float] = field(default_factory=dict)

@@ -110,3 +110,125 @@ class Erc8004Signer:
             "signature": "0x" + signed.signature.hex(),
             "signer": self.address,
         }
+
+    def sign_validation_artifact(
+        self,
+        chain_id: int,
+        verifying_contract: str,
+        artifact_id: str,
+        intent_id: str,
+        symbol: str,
+        regime: str,
+        validation_score: int,  # score * 10000 as uint
+        target_weight_bps: int,
+        nonce: int,
+    ) -> dict[str, Any]:
+        """Generate EIP-712 signature for a Validation Artifact recording."""
+        domain = {
+            "name": "SkadoochValidationRegistry",
+            "version": "1",
+            "chainId": chain_id,
+            "verifyingContract": verifying_contract,
+        }
+        types = {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            "ValidationArtifact": [
+                {"name": "validator", "type": "address"},
+                {"name": "artifactId", "type": "string"},
+                {"name": "intentId", "type": "string"},
+                {"name": "symbol", "type": "string"},
+                {"name": "regime", "type": "string"},
+                {"name": "validationScore", "type": "uint256"},
+                {"name": "targetWeightBps", "type": "uint256"},
+                {"name": "nonce", "type": "uint256"},
+            ],
+        }
+        message = {
+            "validator": self.address,
+            "artifactId": artifact_id,
+            "intentId": intent_id,
+            "symbol": symbol,
+            "regime": regime,
+            "validationScore": validation_score,
+            "targetWeightBps": target_weight_bps,
+            "nonce": nonce,
+        }
+        structured_data = {
+            "types": types,
+            "primaryType": "ValidationArtifact",
+            "domain": domain,
+            "message": message,
+        }
+        signable_message = encode_typed_data(full_message=structured_data)
+        signed = self._account.sign_message(signable_message)
+        return {
+            "message": message,
+            "signature": "0x" + signed.signature.hex(),
+            "signer": self.address,
+        }
+
+    def sign_reputation_update(
+        self,
+        chain_id: int,
+        verifying_contract: str,
+        agent_name: str,
+        pnl_bps: int,  # PnL in basis points
+        drawdown_bps: int,  # Max drawdown in basis points
+        sharpe_x100: int,  # Sharpe * 100 as integer
+        trade_count: int,
+        winning_days: int,
+        nonce: int,
+    ) -> dict[str, Any]:
+        """Generate EIP-712 signature for a Reputation Registry update."""
+        domain = {
+            "name": "SkadoochReputationRegistry",
+            "version": "1",
+            "chainId": chain_id,
+            "verifyingContract": verifying_contract,
+        }
+        types = {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            "ReputationUpdate": [
+                {"name": "agent", "type": "address"},
+                {"name": "agentName", "type": "string"},
+                {"name": "pnlBps", "type": "int256"},
+                {"name": "drawdownBps", "type": "uint256"},
+                {"name": "sharpeX100", "type": "int256"},
+                {"name": "tradeCount", "type": "uint256"},
+                {"name": "winningDays", "type": "uint256"},
+                {"name": "nonce", "type": "uint256"},
+            ],
+        }
+        message = {
+            "agent": self.address,
+            "agentName": agent_name,
+            "pnlBps": pnl_bps,
+            "drawdownBps": drawdown_bps,
+            "sharpeX100": sharpe_x100,
+            "tradeCount": trade_count,
+            "winningDays": winning_days,
+            "nonce": nonce,
+        }
+        structured_data = {
+            "types": types,
+            "primaryType": "ReputationUpdate",
+            "domain": domain,
+            "message": message,
+        }
+        signable_message = encode_typed_data(full_message=structured_data)
+        signed = self._account.sign_message(signable_message)
+        return {
+            "message": message,
+            "signature": "0x" + signed.signature.hex(),
+            "signer": self.address,
+        }

@@ -1,55 +1,64 @@
-"""Autonomous trading scheduler.
-
-This is the heart of Skadooch — an infinite loop that:
-1. Fetches live market data from Kraken CLI
-2. Evaluates the strategy engine (multi-indicator analysis)
-3. Assesses risk (drawdown, daily loss, exposure limits)
-4. Executes trades (paper or live via Kraken CLI)
-5. Records results (ledger, validation artifacts)
-6. Repeats every N seconds
-
-Designed for resilience: single cycle failures don't crash the agent.
-Graceful shutdown on SIGINT/SIGTERM.
-"""
+"""Autonomous trading scheduler with PRISM sentiment, AI signals, and Kraken CLI paper trading."""
 
 from __future__ import annotations
 
 import json
 import logging
 import signal
-import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
 
 from skadooch.data.kraken import KrakenCliClient
 from skadooch.data.live_feed import LiveMarketFeed
-from skadooch.data.prism import PrismClient
+from skadooch.data.ws_feed import KrakenWebSocketFeed
 from skadooch.execution.live import KrakenLiveExecutor
+from skadooch.execution.paper import InMemoryPaperBroker
 from skadooch.execution.sandbox import SandboxExecutor
 from skadooch.ledger.store import LedgerStore
-from skadooch.risk.engine import PortfolioState, RiskConfig, RiskEngine
-from skadooch.schemas.models import CycleResult, ExecutionResult, MarketSnapshot, to_dict
-from skadooch.strategy.engine import StrategyConfig, StrategyEngine
+from skadooch.pipeline import PipelineConfig, TradingPipeline, reset_mt5_session
+from skadooch.risk.engine import RiskConfig
+from skadooch.strategy.engine import StrategyConfig
 
 logger = logging.getLogger("skadooch.scheduler")
+
+# --- MAXIMUM LIQUID PAIRS ON KRAKEN ---
+ALL_KRAKEN_USD_PAIRS = [
+    # Tier 1 — ultra-liquid, tightest spreads
+    "BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD",
+    # Tier 2 — high liquidity, good volatility
+    "AVAXUSD", "LINKUSD", "DOTUSD", "ADAUSD",
+    # Tier 3 — decent liquidity for diversification
+    "MATICUSD", "ATOMUSD", "LTCUSD", "UNIUSD",
+]
 
 
 @dataclass(slots=True)
 class SchedulerConfig:
-    mode: str = "paper"  # "paper", "live", or "sandbox"
-    cycle_interval_seconds: int = 300  # 5 minutes
-    symbols: list[str] = field(default_factory=lambda: ["BTCUSD", "ETHUSD", "SOLUSD"])
-    starting_cash: float = 10_000.0
+    mode: str = "paper"
+    cycle_interval_seconds: int = 10  # COMPETITION: very fast scanning
+    symbols: list[str] = field(default_factory=lambda: list(ALL_KRAKEN_USD_PAIRS))
+    starting_cash: float = 50_000.0
+    profit_target: float = 1_000_000.0  # $1M target
     artifact_dir: Path = Path("artifacts")
     report_dir: Path = Path("reports")
     log_file: Path | None = None
+    regime_interval_minutes: int = 5
+    execution_interval_minutes: int = 1
+    regime_window_size: int = 288
+    execution_window_size: int = 288
+    use_kraken_paper: bool = True  # DEFAULT: use Kraken CLI paper trading
+    openrouter_api_key: str | None = None  # OpenRouter API key for AI signals
+    mt5_login: int | None = None
+    mt5_password: str | None = None
+    mt5_server: str | None = None
+    news_api_key: str | None = None
 
 
 class AutonomousScheduler:
-    """Runs the trading agent in a continuous loop."""
+    """Runs the trading agent in a continuous loop with sentiment + AI signals."""
 
     def __init__(
         self,
@@ -59,351 +68,455 @@ class AutonomousScheduler:
         kraken_client: KrakenCliClient,
         ledger: LedgerStore,
         sandbox_executor: SandboxExecutor | None = None,
-        prism_client: PrismClient | None = None,
+        prism_client=None,
     ) -> None:
         self.config = config
-        self.strategy = StrategyEngine(strategy_config)
-        self.risk = RiskEngine(risk_config)
         self.ledger = ledger
-        self.sandbox_executor = sandbox_executor
         self.prism_client = prism_client
+        self.kraken_client = kraken_client
+        self._sentiment_cache: dict = {}
+        self._sentiment_refresh_cycles = 20
+        self._mt5_preflight_status: dict[str, object] = {}
 
-        self.feed = LiveMarketFeed(
-            client=kraken_client,
-            symbols=config.symbols,
-            window_size=48,
+        # Start WebSocket feed for sub-second price updates (Kraken only)
+        self.ws_feed = None
+        
+        # --- MT5 or Kraken Setup ---
+        if config.mode.startswith("mt5"):
+            from skadooch.data.mt5 import MT5Client, MT5MarketFeed
+            from skadooch.execution.mt5 import MT5Executor
+            
+            self._mt5_client = MT5Client(
+                login=config.mt5_login,
+                password=config.mt5_password,
+                server=config.mt5_server,
+            )
+            self.feed = MT5MarketFeed(
+                client=self._mt5_client,
+                symbols=config.symbols,
+                regime_window_size=config.regime_window_size,
+                execution_window_size=config.execution_window_size,
+                regime_interval_minutes=config.regime_interval_minutes,
+                execution_interval_minutes=config.execution_interval_minutes,
+            )
+            execution_broker = MT5Executor(client=self._mt5_client, mode=config.mode)
+            self.kraken_executor = None # Not used
+        else:
+            self.ws_feed = KrakenWebSocketFeed(symbols=config.symbols)
+            self.feed = LiveMarketFeed(
+                client=kraken_client,
+                symbols=config.symbols,
+                regime_window_size=config.regime_window_size,
+                execution_window_size=config.execution_window_size,
+                regime_interval_minutes=config.regime_interval_minutes,
+                execution_interval_minutes=config.execution_interval_minutes,
+                ws_feed=self.ws_feed,
+            )
+            self.kraken_executor = KrakenLiveExecutor(
+                client=kraken_client,
+                mode="live" if config.mode == "live" else "paper",
+                fee_rate=0.0012,  # Maker limit order fee
+            )
+
+            # Use Kraken CLI paper trading by default
+            if config.use_kraken_paper and config.mode == "paper":
+                execution_broker = self.kraken_executor
+            elif config.mode == "live":
+                execution_broker = self.kraken_executor
+            else:
+                execution_broker = InMemoryPaperBroker()
+                
+        # --- News Feed Setup ---
+        from skadooch.data.news import NewsFetcher
+        from skadooch.config import Settings
+        
+        dummy_settings = Settings(news_api_key=config.news_api_key)
+        self._news_fetcher = NewsFetcher(settings=dummy_settings)
+        self._news_data_cache: dict[str, list[dict]] = {}
+
+        self.pipeline = TradingPipeline(
+            config=PipelineConfig(
+                report_dir=config.report_dir,
+                artifact_dir=config.artifact_dir,
+                starting_cash=config.starting_cash,
+                profit_target=config.profit_target,
+            ),
+            strategy_config=strategy_config,
+            risk_config=risk_config,
+            ledger=ledger,
+            paper_broker=execution_broker,
+            sandbox_executor=sandbox_executor
+            or SandboxExecutor(
+                wallet_address="0x0000000000000000000000000000000000000000",
+                artifact_dir=config.artifact_dir,
+                chain_id=84532,
+                risk_router_address="0x0000000000000000000000000000000000000000",
+            ),
         )
-        self.executor = KrakenLiveExecutor(
-            client=kraken_client,
-            mode=config.mode if config.mode != "sandbox" else "paper",
-        )
+
+        # --- AI Signal Engine (OpenRouter) ---
+        self._ai_engine = None
+        if config.openrouter_api_key:
+            try:
+                from skadooch.strategy.ai_signals import AISignalEngine
+                self._ai_engine = AISignalEngine(
+                    api_key=config.openrouter_api_key,
+                    refresh_interval_seconds=120.0,
+                )
+                logger.info("✅ AI Signal Engine initialized (OpenRouter)")
+            except Exception as exc:
+                logger.warning("AI Signal Engine init failed: %s", exc)
 
         self._running = False
         self._cycle_count = 0
-        self._total_trades = 0
         self._start_time: datetime | None = None
+        self._broker_state_synced = False
+        self._current_interval = config.cycle_interval_seconds
+        self._last_tune_time = time.monotonic()
+        self._tune_interval_hours = 4.0
+
+    def _initialize_mt5_runtime(self) -> None:
+        if not self.config.mode.startswith("mt5"):
+            return
+
+        status = self._mt5_client.preflight(self.config.symbols)
+        self._mt5_preflight_status = status
+        active_symbols = list(status.get("active_symbols", []))
+        if active_symbols:
+            self.config.symbols = active_symbols
+            if hasattr(self.feed, "symbols"):
+                self.feed.symbols = list(active_symbols)
+
+        if not status.get("can_trade", False):
+            reasons = ", ".join(status.get("reasons", [])) or "MT5 preflight failed"
+            raise RuntimeError(reasons)
+
+        self.pipeline.paper_broker.initialize()
+        broker_status = self.pipeline.paper_broker.get_portfolio_status()
+        reset_mt5_session(
+            ledger=self.ledger,
+            config=self.pipeline.config,
+            broker_status=broker_status,
+            archive_dir=self.config.artifact_dir / "archives",
+        )
+
+        market = self.feed.fetch_all()
+        if not market:
+            raise RuntimeError("unable to seed MT5 session: no market data available")
+
+        synced = self.pipeline.sync_broker_state(broker_status, market)
+        broker_positions = broker_status.get("positions", {}) if isinstance(broker_status.get("positions"), dict) else {}
+        synced_positions = {
+            symbol: round(float(quantity or 0.0), 6)
+            for symbol, quantity in synced.positions.items()
+            if abs(float(quantity or 0.0)) > 0
+        }
+        normalized_broker_positions = {
+            symbol: round(float(quantity or 0.0), 6)
+            for symbol, quantity in broker_positions.items()
+            if abs(float(quantity or 0.0)) > 0
+        }
+        if synced_positions != normalized_broker_positions:
+            raise RuntimeError("broker and ledger disagree on open positions after MT5 sync")
+
+        self._broker_state_synced = True
+        logger.info("MT5 integration initialized: %s", ", ".join(self.config.symbols))
+
+    def _run_optimizer_bg(self) -> None:
+        try:
+            logger.info("Starting background auto-tuning...")
+            market = self.feed.fetch_all()
+            if market:
+                from skadooch.learning.tuning import run_optimizer
+                from skadooch.strategy.engine import StrategyEngine
+                from skadooch.risk.engine import RiskEngine
+                
+                best_strat, best_risk = run_optimizer(market, initial_cash=self.config.starting_cash)
+                self.pipeline.strategy_config = best_strat
+                self.pipeline.risk_config = best_risk
+                self.pipeline.strategy = StrategyEngine(best_strat)
+                self.pipeline.risk = RiskEngine(best_risk)
+                logger.info("Auto-tuning complete. Live configuration updated.")
+        except Exception as exc:
+            logger.error("Background tuning failed: %s", exc)
 
     def run(self) -> None:
-        """Start the autonomous trading loop."""
         self._running = True
         self._start_time = datetime.now(UTC)
         signal.signal(signal.SIGINT, self._shutdown_handler)
         signal.signal(signal.SIGTERM, self._shutdown_handler)
 
         logger.info("=" * 60)
-        logger.info("🚀 SKADOOCH AUTONOMOUS TRADER STARTING")
-        logger.info("   Mode: %s", self.config.mode.upper())
-        logger.info("   Symbols: %s", ", ".join(self.config.symbols))
-        logger.info("   Cycle interval: %ds", self.config.cycle_interval_seconds)
-        logger.info("   Starting cash: $%.2f", self.config.starting_cash)
+        logger.info("🚀 SKADOOCH AUTONOMOUS TRADER v3.0 — COMPETITION MODE")
+        logger.info("mode=%s cycle=%ds symbols=%d cash=$%.2f target=$%.2f",
+                     self.config.mode, self.config.cycle_interval_seconds,
+                     len(self.config.symbols),
+                     self.config.starting_cash, self.config.profit_target)
+        logger.info("prism=%s ai_signals=%s kraken_paper=%s ws_feed=enabled",
+                     self.prism_client is not None,
+                     self._ai_engine is not None,
+                     self.config.use_kraken_paper)
+        logger.info("symbols: %s", ", ".join(self.config.symbols))
         logger.info("=" * 60)
 
-        # Initialize paper trading if needed
-        if self.config.mode in ("paper", "sandbox"):
-            self.executor.initialize(self.config.starting_cash)
+        # Start WebSocket real-time feed if Kraken
+        if self.ws_feed:
+            try:
+                self.ws_feed.start()
+                logger.info("✅ WebSocket real-time feed started")
+            except Exception as exc:
+                logger.warning("WebSocket feed failed to start: %s (continuing without)", exc)
+
+        # Initialize Kraken paper trading session
+        if not self.config.mode.startswith("mt5") and self.config.use_kraken_paper and self.config.mode == "paper":
+            try:
+                self.kraken_executor.initialize(starting_balance=self.config.starting_cash)
+                logger.info("✅ Kraken CLI paper trading initialized with $%.2f", self.config.starting_cash)
+            except Exception as exc:
+                logger.warning("Kraken paper init: %s (continuing with internal broker)", exc)
+
+        if self.config.mode.startswith("mt5"):
+            self._initialize_mt5_runtime()
+
+        # Initialize MT5 session
+        if self.config.mode.startswith("mt5"):
+            try:
+                self.pipeline.paper_broker.initialize()
+                logger.info("✅ MT5 integration initialized")
+            except Exception as exc:
+                logger.warning("MT5 init failed: %s", exc)
 
         while self._running:
             cycle_start = time.monotonic()
             self._cycle_count += 1
-
             try:
-                result = self._run_cycle()
-                self._log_cycle_result(result)
+                self._run_cycle()
             except Exception as exc:
-                logger.error("cycle %d FAILED: %s", self._cycle_count, exc, exc_info=True)
+                logger.error("cycle %d failed: %s", self._cycle_count, exc, exc_info=True)
 
-            # Wait for next cycle
             elapsed = time.monotonic() - cycle_start
-            sleep_time = max(0, self.config.cycle_interval_seconds - elapsed)
-            if sleep_time > 0 and self._running:
-                logger.info("💤 sleeping %.0fs until next cycle...", sleep_time)
-                # Sleep in small increments so we can respond to shutdown signals
-                end_sleep = time.monotonic() + sleep_time
-                while time.monotonic() < end_sleep and self._running:
-                    time.sleep(min(5.0, end_sleep - time.monotonic()))
+            sleep_time = max(0, self._current_interval - elapsed)
+            end_sleep = time.monotonic() + sleep_time
+            while time.monotonic() < end_sleep and self._running:
+                time.sleep(min(2.0, end_sleep - time.monotonic()))
+                
+            if time.monotonic() - self._last_tune_time > self._tune_interval_hours * 3600:
+                self._last_tune_time = time.monotonic()
+                threading.Thread(target=self._run_optimizer_bg, daemon=True).start()
 
         logger.info("=" * 60)
-        logger.info("🛑 SKADOOCH SHUTDOWN COMPLETE")
-        logger.info("   Total cycles: %d", self._cycle_count)
-        logger.info("   Total trades: %d", self._total_trades)
+        logger.info("SKADOOCH SHUTDOWN COMPLETE")
+        logger.info("total_cycles=%d", self._cycle_count)
         if self._start_time:
-            runtime = (datetime.now(UTC) - self._start_time).total_seconds()
-            logger.info("   Runtime: %.0f minutes", runtime / 60)
+            logger.info("runtime_minutes=%.1f", (datetime.now(UTC) - self._start_time).total_seconds() / 60)
         logger.info("=" * 60)
 
-    def _run_cycle(self) -> CycleResult:
-        """Execute a single trading cycle."""
-        now = datetime.now(UTC)
-        cycle_id = f"cycle-{uuid4().hex[:12]}"
-        logger.info("─" * 40)
-        logger.info("📊 CYCLE %d [%s] at %s", self._cycle_count, cycle_id, now.strftime("%H:%M:%S UTC"))
+        try:
+            self.ws_feed.stop()
+        except Exception:
+            pass
 
-        # Step 1: Fetch market data
+    def _run_cycle(self) -> None:
+        self._check_control_file()
+
+        # Fetch PRISM sentiment periodically
+        if self.prism_client and self._cycle_count % self._sentiment_refresh_cycles == 1:
+            self._refresh_sentiment()
+
         market = self.feed.fetch_all()
         if not market:
             logger.warning("no market data available, skipping cycle")
-            return self._empty_cycle(cycle_id, now)
+            return
 
-        logger.info("   📈 Data: %s", ", ".join(f"{s}={len(w)} candles" for s, w in market.items()))
-
-        # Step 1.5: PRISM API Enrichment
-        if self.prism_client:
+        should_sync_broker = (
+            self.pipeline.paper_broker is not None
+            and (self.config.mode.startswith("mt5") or not self._broker_state_synced)
+        )
+        if should_sync_broker:
             try:
-                sentiment = self.prism_client.get_fear_greed_index()
-                logger.info("   🧠 PRISM Market Sentiment: %s (Value: %s)", sentiment.get("classification"), sentiment.get("value"))
+                broker_state = self.pipeline.paper_broker.get_portfolio_status()
+                if broker_state:
+                    self.pipeline.sync_broker_state(broker_state, market)
+                    logger.info("broker portfolio state synchronized")
             except Exception as exc:
-                logger.warning("   ⚠️ PRISM API error: %s", exc)
+                logger.warning("Kraken portfolio sync failed: %s", exc)
+            finally:
+                self._broker_state_synced = True
 
-        # Step 2: Load portfolio state
-        state = self._load_state(market)
-        pre_cycle_equity = state.equity
-        logger.info("   💰 Portfolio: cash=$%.2f equity=$%.2f", state.cash, state.equity)
+        # --- News Feed Updates ---
+        if self._cycle_count % self._sentiment_refresh_cycles == 1:
+            for symbol in market:
+                if symbol not in ["BTCUSD", "ETHUSD", "SOLUSD"]: # Focus news on trad-fi markets
+                    try:
+                        self._news_data_cache[symbol] = self._news_fetcher.fetch_latest_headlines(symbol)
+                    except Exception as e:
+                        logger.warning("News fetch failed for %s: %s", symbol, e)
+                        
+        # --- AI Signal Evaluation (every 2 minutes, cached) ---
+        if self._ai_engine and self._cycle_count % 6 == 1:
+            self._refresh_ai_signals(market)
 
-        # Step 3: Evaluate strategy
-        try:
-            strategy_output = self.strategy.evaluate_market(market)
-        except ValueError as exc:
-            logger.warning("strategy evaluation failed: %s", exc)
-            return self._empty_cycle(cycle_id, now)
+        if self.config.mode == "sandbox":
+            cycle = self.pipeline.run_sandbox_cycle(market, sentiment_data=self._sentiment_cache or None)
+        elif self.config.mode == "live":
+            self.kraken_executor.refresh_dead_man_switch()
+            cycle = self.pipeline.run_live_cycle(market, sentiment_data=self._sentiment_cache or None)
+        else:
+            cycle = self.pipeline.run_paper_cycle(market, sentiment_data=self._sentiment_cache or None)
 
-        for symbol, regime in strategy_output.regimes.items():
-            signal = strategy_output.signals[symbol]
-            features = strategy_output.feature_vectors[symbol]
-            logger.info(
-                "   %s: regime=%s action=%s score=%.2f RSI=%.1f MACD_H=%.4f ADX=%.1f",
-                symbol, regime.regime, signal.action, signal.score,
-                features.rsi, features.macd_histogram, features.adx,
-            )
+        # Adaptive Polling — faster when active
+        has_positions = bool(cycle.open_positions)
+        has_executions = bool(cycle.executions)
+        has_high_score_signals = any(sig.score > 0.40 for sig in cycle.ranked_signals)
+        is_active = has_positions or has_executions or has_high_score_signals
+        self._current_interval = 2 if is_active else self.config.cycle_interval_seconds
 
-        # Step 4: Risk assessment
-        assessment = self.risk.assess_portfolio(
-            strategy_output=strategy_output,
-            state=state,
-            mode=self.config.mode,
-            evaluated_at=now,
+        # Enhanced logging
+        positions_count = len(cycle.open_positions) if cycle.open_positions else 0
+        executions_count = len(cycle.executions) if cycle.executions else 0
+        remaining = cycle.goal.get("remaining_to_goal", 0.0)
+
+        logger.info(
+            "💰 Portfolio: equity=$%.2f pnl=$%.2f dd=%.2f%%",
+            cycle.equity,
+            cycle.total_pnl,
+            cycle.risk_state.drawdown * 100,
         )
 
-        if assessment.risk_state.kill_switch_active:
-            logger.warning("   ⚠️ KILL SWITCH ACTIVE — no new trades")
-        if assessment.risk_state.daily_loss_stop:
-            logger.warning("   ⚠️ DAILY LOSS STOP — no new trades")
-        if assessment.risk_state.cooldown_active:
-            logger.info("   ⏳ Cooldown active")
-
-        # Step 5: Execute trades
-        executions: list[ExecutionResult] = []
-        validation_bundles = []
-
-        for target in assessment.targets:
-            latest_snapshot = market[target.symbol][-1]
-
-            # Adjust quantity for paper mode affordability
-            quantity = target.quantity
-            if target.side == "buy":
-                affordable = self._max_affordable_quantity(state.cash, latest_snapshot.ask)
-                quantity = min(quantity, affordable)
-
-            if quantity <= 0:
-                logger.info("   ⏭️ Skip %s %s: quantity=0", target.side, target.symbol)
-                continue
-
-            # Execute the trade
-            execution = self.executor.execute(
-                side=target.side,
-                symbol=target.symbol,
-                quantity=quantity,
-                market=latest_snapshot,
+        if self._sentiment_cache:
+            fg = self._sentiment_cache.get("fear_greed", {})
+            logger.info(
+                "   🧠 Sentiment: F&G=%s (%s)",
+                fg.get("value", "?"), fg.get("classification", "unknown"),
             )
 
-            if execution.accepted:
-                execution = self._apply_execution(state, execution, latest_snapshot.price)
-                self.ledger.record_execution(execution)
-                executions.append(execution)
-                self._total_trades += 1
+        # Log every signal during supervision (ensures visibility)
+        for sig in cycle.ranked_signals:
+            if sig.accepted or sig.score > 0.01:
                 logger.info(
-                    "   ✅ %s %s %.6f %s @ %.2f (notional=$%.2f)",
-                    execution.mode.upper(), execution.side.upper(),
-                    execution.quantity, execution.symbol,
-                    execution.fill_price, execution.notional,
+                    "   %s: regime=%s action=%s score=%.2f style=%s %s",
+                    sig.symbol, sig.regime, sig.action, sig.score, sig.style,
+                    f"REJECTED:{sig.reject_reason}" if sig.reject_reason else "✅ ACCEPTED"
                 )
 
-                # Generate validation artifacts for sandbox mode
-                if self.config.mode == "sandbox" and self.sandbox_executor:
-                    feature = strategy_output.feature_vectors[target.symbol]
-                    regime = strategy_output.regimes[target.symbol]
-                    signal = strategy_output.signals[target.symbol]
-                    _, bundle, artifact = self.sandbox_executor.execute_target(
-                        feature_vector=feature,
-                        regime_state=regime,
-                        alpha_signal=signal,
-                        portfolio_target=target,
-                        risk_state=assessment.risk_state,
-                    )
-                    self.ledger.record_artifact(artifact)
-                    validation_bundles.append(bundle)
-            else:
-                logger.warning("   ❌ Trade REJECTED: %s", execution.raw.get("error", "unknown"))
+        for ex in (cycle.executions or []):
+            logger.info(
+                "   🔥 EXECUTED: %s %s qty=%.6f @ $%.2f notional=$%.2f pnl=$%.2f",
+                ex.side.upper(), ex.symbol, ex.quantity, ex.fill_price, ex.notional, ex.realized_pnl
+            )
 
-        # Step 6: Update state and record
-        self._update_cycle_state(state, pre_cycle_equity, market, executions)
-        self.ledger.save_portfolio_state(self._state_payload(state))
-
-        # Refresh dead man's switch
-        self.executor.refresh_dead_man_switch()
-
-        cycle_result = CycleResult(
-            cycle_id=cycle_id,
-            mode=self.config.mode,
-            timestamp=now,
-            risk_state=assessment.risk_state,
-            regimes={s: r.regime for s, r in strategy_output.regimes.items()},
-            targets=assessment.targets,
-            executions=executions,
-            validation_bundles=validation_bundles,
-        )
-        self.ledger.record_cycle(cycle_result)
-
-        pnl = round(state.equity - pre_cycle_equity, 2)
-        total_pnl = round(state.equity - (state.starting_equity or self.config.starting_cash), 2)
         logger.info(
-            "   📊 Cycle PnL: $%.2f | Total PnL: $%.2f | Equity: $%.2f | Drawdown: %.2f%%",
-            pnl, total_pnl, state.equity, assessment.risk_state.drawdown * 100,
+            "cycle=%d pnl=$%.2f equity=$%.2f positions=%d executions=%d remaining=$%.2f health=%s interval=%ds",
+            self._cycle_count, cycle.total_pnl, cycle.equity, positions_count, executions_count,
+            remaining, cycle.runtime.runtime_health if cycle.runtime else "unknown",
+            self._current_interval,
         )
 
-        return cycle_result
-
-    def _log_cycle_result(self, result: CycleResult) -> None:
-        """Write cycle result to a log file for persistence."""
-        log_dir = self.config.artifact_dir / "cycles"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / f"{result.cycle_id}.json"
+    def _refresh_ai_signals(self, market: dict) -> None:
+        """Query AI model for signal quality assessment."""
+        if not self._ai_engine:
+            return
         try:
-            log_path.write_text(json.dumps(to_dict(result), indent=2), encoding="utf-8")
+            # Build market context for AI
+            from skadooch.strategy.engine import StrategyEngine
+            strategy = self.pipeline.strategy
+            try:
+                strategy_output = strategy.evaluate_market(market, memory=None, sentiment_data=self._sentiment_cache or None)
+            except ValueError:
+                return
+
+            ai_context = {}
+            for symbol, feature in strategy_output.feature_vectors.items():
+                bb_range = max(feature.bb_upper - feature.bb_lower, 1e-9)
+                ai_context[symbol] = {
+                    "price": feature.latest_price,
+                    "rsi": feature.rsi,
+                    "macd_histogram": feature.macd_histogram,
+                    "adx": feature.adx,
+                    "bb_position": (feature.latest_price - feature.bb_lower) / bb_range,
+                    "heikin_ashi_bias": feature.heikin_ashi_bias,
+                    "volume_surge": feature.volume_surge,
+                    "order_book_imbalance": feature.order_book_imbalance,
+                    "trend_quality": feature.trend_quality,
+                    "atr_pct": feature.atr_pct,
+                    "regime": strategy_output.regimes[symbol].regime,
+                    "entry_trigger": feature.entry_trigger,
+                    "technical_action": strategy_output.signals[symbol].action,
+                    "technical_score": strategy_output.signals[symbol].score,
+                }
+            
+            fg = self._sentiment_cache.get("fear_greed", {})
+            ai_context["_fear_greed"] = fg.get("value", 50)
+            ai_context["_sentiment_trend"] = fg.get("classification", "neutral")
+
+            results = self._ai_engine.evaluate(ai_context, news_data=self._news_data_cache)
+            
+            # Store AI results in sentiment cache for pipeline access
+            self._sentiment_cache["ai_signals"] = {
+                symbol: {
+                    "direction": r.direction,
+                    "confidence": r.confidence,
+                    "agrees": r.ai_agrees_with_technical,
+                }
+                for symbol, r in results.items()
+            }
+            logger.info("🤖 AI signals refreshed: %d symbols analysed", len(results))
         except Exception as exc:
-            logger.debug("failed to write cycle log: %s", exc)
+            logger.warning("AI signal refresh failed: %s", exc)
 
-    def _empty_cycle(self, cycle_id: str, now: datetime) -> CycleResult:
-        from skadooch.schemas.models import PortfolioRiskState
-        return CycleResult(
-            cycle_id=cycle_id,
-            mode=self.config.mode,
-            timestamp=now,
-            risk_state=PortfolioRiskState(
-                approved=False,
-                kill_switch_active=False,
-                cooldown_active=False,
-                daily_loss_stop=False,
-                drawdown=0.0,
-                total_target_weight=0.0,
-                total_target_notional=0.0,
-                live_allowed=True,
-                reasons=["no market data available"],
-            ),
-            regimes={},
-        )
-
-    def _load_state(self, market: dict[str, list[MarketSnapshot]]) -> PortfolioState:
-        stored = self.ledger.load_portfolio_state()
-        if stored is None:
-            state = PortfolioState(
-                cash=self.config.starting_cash,
-                equity=self.config.starting_cash,
-                starting_equity=self.config.starting_cash,
-                peak_equity=self.config.starting_cash,
+    def _refresh_sentiment(self) -> None:
+        try:
+            fear_greed = self.prism_client.get_fear_greed_index()
+            self._sentiment_cache["fear_greed"] = fear_greed
+            logger.info(
+                "🧠 Sentiment refreshed: F&G=%s (%s)",
+                fear_greed.get("value", "?"),
+                fear_greed.get("classification", "unknown"),
             )
-        else:
-            state = PortfolioState(
-                cash=stored["cash"],
-                equity=stored["equity"],
-                starting_equity=stored.get("starting_equity"),
-                peak_equity=stored.get("peak_equity"),
-                day_pnl=stored.get("day_pnl", 0.0),
-                positions={s: float(q) for s, q in stored.get("positions", {}).items()},
-                position_costs={s: float(c) for s, c in stored.get("position_costs", {}).items()},
-                consecutive_loss_cycles=stored.get("consecutive_loss_cycles", 0),
-                cooldown_remaining_cycles=stored.get("cooldown_remaining_cycles", 0),
-            )
-        self._mark_to_market(state, market)
-        return state
+        except Exception as exc:
+            logger.warning("PRISM sentiment fetch failed: %s", exc)
 
-    @staticmethod
-    def _max_affordable_quantity(cash: float, ask: float, fee_rate: float = 0.0026) -> float:
-        if cash <= 0 or ask <= 0:
-            return 0.0
-        return max(round(cash / (ask * (1 + fee_rate)), 6), 0.0)
+        try:
+            market_sentiment = self.prism_client.get_market_sentiment()
+            self._sentiment_cache["market"] = market_sentiment
+        except Exception as exc:
+            logger.warning("PRISM market sentiment failed: %s", exc)
 
-    @staticmethod
-    def _mark_to_market(state: PortfolioState, market: dict[str, list[MarketSnapshot]]) -> None:
-        prices = {s: series[-1].price for s, series in market.items()}
-        equity = state.cash
-        for symbol, quantity in state.positions.items():
-            if symbol in prices:
-                equity += quantity * prices[symbol]
-        state.equity = round(equity, 2)
-        state.peak_equity = max(state.peak_equity or state.equity, state.equity)
-        baseline = state.starting_equity or state.equity
-        state.day_pnl = round(state.equity - baseline, 2)
-
-    @staticmethod
-    def _state_payload(state: PortfolioState) -> dict:
-        return {
-            "cash": round(state.cash, 2),
-            "equity": round(state.equity, 2),
-            "starting_equity": round(state.starting_equity or state.equity, 2),
-            "peak_equity": round(state.peak_equity or state.equity, 2),
-            "day_pnl": round(state.day_pnl, 2),
-            "positions": {s: round(q, 6) for s, q in state.positions.items() if q},
-            "position_costs": {
-                s: round(c, 6) for s, c in state.position_costs.items()
-                if state.positions.get(s, 0) > 0
-            },
-            "consecutive_loss_cycles": state.consecutive_loss_cycles,
-            "cooldown_remaining_cycles": state.cooldown_remaining_cycles,
-        }
-
-    @staticmethod
-    def _apply_execution(state: PortfolioState, execution: ExecutionResult, mark_price: float) -> ExecutionResult:
-        current_quantity = state.positions.get(execution.symbol, 0.0)
-        current_cost = state.position_costs.get(execution.symbol, 0.0)
-
-        if execution.side == "buy":
-            state.cash = round(state.cash - execution.notional, 2)
-            new_quantity = round(current_quantity + execution.quantity, 6)
-            new_cost = execution.notional / execution.quantity if execution.quantity else execution.fill_price
-            if current_quantity > 0 and new_quantity > 0:
-                new_cost = ((current_quantity * current_cost) + execution.notional) / new_quantity
-            state.positions[execution.symbol] = new_quantity
-            state.position_costs[execution.symbol] = round(new_cost, 6)
-            execution.unrealized_pnl = round((mark_price - new_cost) * execution.quantity, 2)
-            return execution
-
-        sold_quantity = min(execution.quantity, current_quantity)
-        state.cash = round(state.cash + execution.notional, 2)
-        execution.realized_pnl = round(execution.notional - (current_cost * sold_quantity), 2)
-        remaining_quantity = round(current_quantity - sold_quantity, 6)
-        if remaining_quantity <= 0:
-            state.positions.pop(execution.symbol, None)
-            state.position_costs.pop(execution.symbol, None)
-        else:
-            state.positions[execution.symbol] = remaining_quantity
-        return execution
-
-    def _update_cycle_state(
-        self, state: PortfolioState, pre_equity: float,
-        market: dict[str, list[MarketSnapshot]], executions: list[ExecutionResult],
-    ) -> None:
-        self._mark_to_market(state, market)
-        realized = round(sum(e.realized_pnl for e in executions), 2)
-        cycle_pnl = round(state.equity - pre_equity, 2)
-        if realized < 0:
-            state.consecutive_loss_cycles += 1
-            state.cooldown_remaining_cycles = 2
-        else:
-            if state.cooldown_remaining_cycles > 0:
-                state.cooldown_remaining_cycles = max(state.cooldown_remaining_cycles - 1, 0)
-            if cycle_pnl >= 0 or realized >= 0:
-                state.consecutive_loss_cycles = 0
-
-    def _shutdown_handler(self, signum: int, frame: Any) -> None:
-        logger.info("🛑 Shutdown signal received (signal=%d), finishing current cycle...", signum)
+    def _shutdown_handler(self, signum: int, frame) -> None:
+        logger.info("shutdown signal received (signal=%d), finishing current cycle", signum)
         self._running = False
+
+    def _check_control_file(self) -> None:
+        control_path = self.config.artifact_dir / "control.json"
+        if not control_path.exists():
+            return
+        try:
+            controls = json.loads(control_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return
+
+        changed = False
+
+        if controls.get("flatten"):
+            logger.warning("⚠️ CONTROL: Emergency flatten triggered via API")
+            try:
+                market = self.feed.fetch_all()
+                if market:
+                    results = self.pipeline.emergency_flatten(market, mode=self.config.mode)
+                    logger.warning("Emergency flatten complete: %d positions closed", len(results))
+            except Exception as exc:
+                logger.error("Emergency flatten failed: %s", exc)
+            controls["flatten"] = False
+            changed = True
+
+        if controls.get("kill_switch"):
+            logger.warning("⚠️ CONTROL: Kill switch ACTIVE — trading paused")
+            self._running = False
+            controls["kill_switch"] = False
+            changed = True
+
+        if changed:
+            try:
+                control_path.write_text(json.dumps(controls), encoding="utf-8")
+            except OSError as exc:
+                logger.error("Failed to update control file: %s", exc)

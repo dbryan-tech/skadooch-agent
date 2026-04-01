@@ -4,18 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skadooch"
-version = "0.1.0"
-description = "Risk-first combined Kraken + ERC-8004 trading agent"
+version = "1.0.0"
+description = "Competition-grade AI trading agent for Kraken + ERC-8004 challenges"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "duckdb>=1.3.0",
   "eth-account>=0.11.2",
   "fastapi>=0.116.0",
+  "feedparser>=6.0.11",
   "httpx>=0.28.0",
   "matplotlib>=3.10.0",
+  "MetaTrader5>=5.0.45",
   "typer>=0.16.0",
   "uvicorn>=0.35.0",
+  "vaderSentiment>=3.3.2",
+  "websockets>=13.0",
 ]
 
 [project.optional-dependencies]
@@ -34,4 +37,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
+addopts = "--basetemp=pytest_tmp"
